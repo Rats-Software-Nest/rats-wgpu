@@ -1,0 +1,23 @@
+[package]
+name = "rats-wgpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Backend gráfico wgpu para aplicações Ratatui do ecossistema rats"
+repository = "https://github.com/Rats-Software-Nest/rats-wgpu"
+publish = false
+
+[dependencies]
+ratatui = { version = "0.30.2", default-features = false, features = ["std"] }
+ratatui-wgpu = { version = "0.6.0", default-features = false }
+winit = "0.30"
+pollster = "0.4"
+ttf-parser = "0.25"
+rats-core = { path = "../rats-core", version = "0.1.0" }
+rats-input = { path = "../rats-input", version = "0.1.0" }
+rats-runtime = { path = "../rats-runtime", version = "0.1.0" }
+
+[dev-dependencies]
+rats-terminal = { path = "../rats-terminal", version = "0.1.0" }
+rats-widgets = { path = "../rats-widgets", version = "0.1.0" }
+rats-theme = { path = "../rats-theme", version = "0.1.0" }
