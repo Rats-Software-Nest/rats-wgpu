@@ -1,5 +1,9 @@
 name: Rust CI
-on: [push, pull_request]
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main, 'feat/**']
 permissions:
   contents: read
 jobs:
@@ -20,36 +24,42 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-core
+          ref: 94bf7655a67a9447ab08fd4b23e8ec194d745900
           path: rats-core
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-input
+          ref: db298a7fa926f7b51a4c9b224dcb2515fe10fa3b
           path: rats-input
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-runtime
+          ref: a9638c708cd8dba2cc7d1d6ae63b9ea2d4ace59b
           path: rats-runtime
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-terminal
+          ref: d32df0d4568eee3cb614523b182476b40d462107
           path: rats-terminal
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-theme
+          ref: d9759feed874a678cd00462b6e30a044c7673c9d
           path: rats-theme
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-widgets
+          ref: 36309115f13d3850b6540ab744c90077856aadee
           path: rats-widgets
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo +stable fmt --check
-      - run: cargo +stable check --locked
-      - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo +stable test --locked --all-features
-      - run: cargo +stable doc --locked --no-deps
+      - run: cargo +stable check --locked --jobs 5
+      - run: cargo +stable clippy --locked --jobs 5 --all-targets --all-features -- -D warnings
+      - run: cargo +stable test --locked --jobs 5 --all-features
+      - run: cargo +stable doc --locked --jobs 5 --no-deps

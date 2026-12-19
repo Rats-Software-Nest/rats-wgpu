@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark;
+  --rats-background: #28211c;
+  --rats-surface: #322a24;
+  --rats-border: #50443a;
+  --rats-text: #ebdbb2;
+  --rats-accent: #d79921;
+  --rats-link: #83a598;
+}
+body, div.body, div.document, div.documentwrapper, div.footer, .sphinxsidebar {
+  background: var(--rats-background);
+  color: var(--rats-text);
+  font-family: "Monaspice Xe Nerd Font Mono", "MonaspiceXe Nerd Font Mono", monospace;
+}
+div.body h1, div.body h2, div.body h3, div.sphinxsidebar h3, div.sphinxsidebar h4 {
+  color: var(--rats-accent);
+  font-family: inherit;
+}
+a, div.sphinxsidebar a, div.footer a, a.reference {
+  color: var(--rats-link);
+}
+pre, code, div.highlight pre, input, .admonition {
+  background: var(--rats-surface);
+  color: var(--rats-text);
+  border-color: var(--rats-border);
+  font-family: inherit;
+}
+a:focus-visible, input:focus-visible { outline: 2px solid var(--rats-accent); }

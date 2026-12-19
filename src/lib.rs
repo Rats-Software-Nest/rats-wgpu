@@ -25,9 +25,42 @@ pub struct Options<'a> {
     pub logical_font_height: NonZeroU32,
 }
 
+/// Recursos gráficos opcionais fornecidos pela aplicação.
+#[derive(Default)]
+pub struct WindowResources<'a> {
+    /// Fontes consultadas após a principal, na ordem fornecida.
+    pub fallback_fonts: &'a [&'a [u8]],
+    /// Ícone RGBA já validado por `winit::window::Icon::from_rgba`.
+    pub icon: Option<winit::window::Icon>,
+}
+
+/// Localiza uma família instalada, com fallback para a monoespaçada do sistema.
+/// A busca lê fontes locais e retorna bytes compatíveis com este backend.
+pub fn system_monospace(preferred: &str) -> Option<Vec<u8>> {
+    let mut fonts = fontdb::Database::new();
+    fonts.load_system_fonts();
+    let query = |families: &[fontdb::Family<'_>]| {
+        fonts.query(&fontdb::Query {
+            families,
+            ..Default::default()
+        })
+    };
+    let preferred = query(&[fontdb::Family::Name(preferred), fontdb::Family::Monospace]);
+    let fallback = fonts
+        .faces()
+        .filter(|face| face.monospaced)
+        .map(|face| face.id);
+    preferred.into_iter().chain(fallback).find_map(|id| {
+        fonts
+            .with_face_data(id, |bytes, index| (index == 0).then(|| bytes.to_vec()))
+            .flatten()
+    })
+}
+
 struct Driver<'a, A: View<M>, M> {
     runtime: Runtime<A, M>,
     options: Options<'a>,
+    resources: WindowResources<'a>,
     window: Option<Arc<Window>>,
     terminal: Option<Terminal<WgpuBackend<'a, 'static, Present>>>,
     error: Option<Error>,
@@ -35,6 +68,8 @@ struct Driver<'a, A: View<M>, M> {
     modifiers: Modifiers,
     pointer: Option<PhysicalPosition<f64>>,
     pressed: Vec<Button>,
+    clipboard: Option<arboard::Clipboard>,
+    scroll: (f64, f64),
 }
 
 impl<A: View<M>, M> Driver<'_, A, M> {
@@ -59,10 +94,23 @@ impl<A: View<M>, M> Driver<'_, A, M> {
             .into());
         }
         self.cell = (width, height);
+        window.set_ime_allowed(true);
         let size = window.inner_size();
         self.terminal = None;
+        let mut builder = Builder::<Present>::from_font(font);
+        if !self.resources.fallback_fonts.is_empty() {
+            let regular = std::iter::once(self.options.font)
+                .chain(self.resources.fallback_fonts.iter().copied())
+                .map(|bytes| {
+                    Font::new(bytes).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "fonte de fallback inválida")
+                    })
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            builder = builder.with_regular_fonts(regular);
+        }
         let backend = pollster::block_on(
-            Builder::<Present>::from_font(font)
+            builder
                 .with_font_size_px(height)
                 .with_dimensions(Dimensions {
                     width: NonZeroU32::new(size.width.max(width)).unwrap(),
@@ -76,6 +124,26 @@ impl<A: View<M>, M> Driver<'_, A, M> {
 
     fn input(&mut self, event: Event) {
         self.runtime.dispatch(rats_runtime::Event::Input(event));
+    }
+
+    fn clipboard(&mut self, request: rats_runtime::Clipboard) {
+        let result = (|| {
+            if self.clipboard.is_none() {
+                self.clipboard = Some(arboard::Clipboard::new()?);
+            }
+            let clipboard = self.clipboard.as_mut().unwrap();
+            match request {
+                rats_runtime::Clipboard::Read => {
+                    clipboard.get_text().map(|text| Some(Event::Paste(text)))
+                }
+                rats_runtime::Clipboard::Write(text) => clipboard.set_text(text).map(|()| None),
+            }
+        })();
+        match result {
+            Ok(Some(event)) => self.input(event),
+            Ok(None) => {}
+            Err(err) => self.input(Event::ClipboardError(err.to_string())),
+        }
     }
 
     fn resized(&mut self) -> Result<(), Error> {
@@ -112,10 +180,7 @@ impl<A: View<M>, M> Driver<'_, A, M> {
 
     fn handle(&mut self, event: WindowEvent) -> Result<(), Error> {
         match event {
-            WindowEvent::CloseRequested => {
-                self.input(Event::Close);
-                self.runtime.stop();
-            }
+            WindowEvent::CloseRequested => self.runtime.request_window_close(),
             WindowEvent::Resized(size) => {
                 if let Some(terminal) = &mut self.terminal
                     && size.width > 0
@@ -134,6 +199,10 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                     && window.inner_size().height > 0
                 {
                     self.runtime.invalidate();
+                    terminal
+                        .backend_mut()
+                        .post_processor_mut()
+                        .set_layers(self.runtime.raster_layers(), self.cell);
                     self.runtime.draw(terminal)?;
                 }
             }
@@ -165,10 +234,29 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                         state,
                     ));
                 }
+                if state != KeyState::Release
+                    && !self.modifiers.super_key
+                    && (!self.modifiers.control || self.modifiers.alt)
+                    && let Some(text) = event.text.as_deref()
+                    && !text.is_empty()
+                    && !text.chars().any(char::is_control)
+                {
+                    self.input(Event::Text(text.into()));
+                }
             }
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => self.input(Event::Text(text)),
+            WindowEvent::Ime(winit::event::Ime::Preedit(text, cursor)) => {
+                self.input(Event::Composition { text, cursor })
+            }
+            WindowEvent::Ime(winit::event::Ime::Disabled) => self.input(Event::Composition {
+                text: String::new(),
+                cursor: None,
+            }),
+            WindowEvent::DroppedFile(path) => self.input(Event::DroppedFile(path)),
             WindowEvent::Focused(value) => {
                 if !value {
                     self.pressed.clear();
+                    self.scroll = (0.0, 0.0);
                     self.modifiers = Modifiers::default();
                 }
                 self.input(Event::Focus(value));
@@ -206,12 +294,19 @@ impl<A: View<M>, M> Driver<'_, A, M> {
             WindowEvent::MouseWheel { delta, .. } => {
                 let (x, y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
-                    MouseScrollDelta::PixelDelta(position) => (position.x, position.y),
+                    MouseScrollDelta::PixelDelta(position) => (
+                        position.x / f64::from(self.cell.0.max(1)),
+                        position.y / f64::from(self.cell.1.max(1)),
+                    ),
                 };
-                self.mouse(Mouse::Scroll {
-                    horizontal: direction(x),
-                    vertical: direction(y),
-                });
+                let horizontal = scroll_steps(&mut self.scroll.0, x);
+                let vertical = scroll_steps(&mut self.scroll.1, y);
+                if horizontal != 0 || vertical != 0 {
+                    self.mouse(Mouse::Scroll {
+                        horizontal,
+                        vertical,
+                    });
+                }
             }
             _ => {}
         }
@@ -219,8 +314,13 @@ impl<A: View<M>, M> Driver<'_, A, M> {
     }
 }
 
-fn direction(value: f64) -> i8 {
-    i8::from(value > 0.0) - i8::from(value < 0.0)
+fn scroll_steps(remainder: &mut f64, delta: f64) -> i8 {
+    if !delta.is_finite() {
+        return 0;
+    }
+    let sum = *remainder + delta;
+    *remainder = sum.fract();
+    sum.trunc() as i8
 }
 
 fn grid_position(
@@ -282,7 +382,7 @@ fn normalize_key(key: &WindowKey) -> Option<Key> {
     })
 }
 
-impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
+impl<A: View<M>, M> ApplicationHandler<()> for Driver<'_, A, M> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -290,7 +390,25 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
         let result = (|| -> Result<(), Error> {
             let attributes = Window::default_attributes()
                 .with_title(self.options.title)
+                .with_window_icon(self.resources.icon.clone())
                 .with_inner_size(LogicalSize::new(900, 600));
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd",
+                target_os = "dragonfly"
+            ))]
+            let attributes = {
+                use winit::platform::startup_notify::{
+                    EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+                };
+                if let Some(token) = event_loop.read_token_from_env() {
+                    attributes.with_activation_token(token)
+                } else {
+                    attributes
+                }
+            };
             self.window = Some(Arc::new(event_loop.create_window(attributes)?));
             self.build()
         })();
@@ -321,6 +439,9 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         self.runtime.advance(now);
+        if let Some(request) = self.runtime.take_clipboard_request() {
+            self.clipboard(request);
+        }
         if self.runtime.exiting() {
             event_loop.exit();
             return;
@@ -336,9 +457,19 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
 
 /// Abre uma janela. Chame na thread principal das plataformas desktop.
 pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Result<(), Error> {
+    run_with_resources(runtime, options, WindowResources::default())
+}
+
+/// Abre uma janela com ícone e fontes adicionais fornecidos pela aplicação.
+pub fn run_with_resources<'a, A: View<M>, M>(
+    runtime: Runtime<A, M>,
+    options: Options<'a>,
+    resources: WindowResources<'a>,
+) -> Result<(), Error> {
     let mut driver = Driver {
         runtime,
         options,
+        resources,
         window: None,
         terminal: None,
         error: None,
@@ -346,14 +477,30 @@ pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Resul
         modifiers: Modifiers::default(),
         pointer: None,
         pressed: Vec::new(),
+        clipboard: None,
+        scroll: (0.0, 0.0),
     };
-    EventLoop::new()?.run_app(&mut driver)?;
+    let event_loop = EventLoop::<()>::with_user_event().build()?;
+    let proxy = event_loop.create_proxy();
+    driver.runtime.set_waker(move || {
+        let _ = proxy.send_event(());
+    });
+    event_loop.run_app(&mut driver)?;
     driver.error.take().map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accumulates_partial_wheel_motion() {
+        let mut remainder = 0.0;
+        assert_eq!(scroll_steps(&mut remainder, 0.25), 0);
+        assert_eq!(scroll_steps(&mut remainder, 0.75), 1);
+        assert_eq!(scroll_steps(&mut remainder, -2.5), -2);
+        assert_eq!(scroll_steps(&mut remainder, -0.5), -1);
+    }
 
     #[test]
     fn maps_cell_positions_without_including_unused_margins() {

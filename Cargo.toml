@@ -12,7 +12,9 @@ ratatui = { version = "0.30.2", default-features = false, features = ["std"] }
 ratatui-wgpu = { version = "0.6.0", default-features = false }
 winit = "0.30"
 pollster = "0.4"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 ttf-parser = "0.25"
+fontdb = "0.23"
 rats-core = { path = "../rats-core", version = "0.1.0" }
 rats-input = { path = "../rats-input", version = "0.1.0" }
 rats-runtime = { path = "../rats-runtime", version = "0.1.0" }
