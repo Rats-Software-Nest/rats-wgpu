@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-terminal
-          ref: bf42f6fc869f3f7ce78307ce3066babbe78de49a
+          ref: d32df0d4568eee3cb614523b182476b40d462107
           path: rats-terminal
           persist-credentials: false
       - uses: actions/checkout@v6
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: Rats-Software-Nest/rats-terminal
-          ref: bf42f6fc869f3f7ce78307ce3066babbe78de49a
+          ref: d32df0d4568eee3cb614523b182476b40d462107
           path: rats-terminal
           persist-credentials: false
       - uses: actions/checkout@v6
