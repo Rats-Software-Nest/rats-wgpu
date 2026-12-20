@@ -23,3 +23,19 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo +stable test --locked --all-features
       - run: cargo +stable doc --locked --no-deps
+  # Check exigido pela proteção da branch. Por enquanto só Rustdoc;
+  # o site Sphinx + MyST entra quando o repositório ganhar docs/.
+  docs:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rats-wgpu
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: rats-wgpu
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable doc --locked --no-deps --all-features
