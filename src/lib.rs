@@ -1,4 +1,11 @@
 //! Janela nativa winit com renderização de células Ratatui via wgpu.
+//!
+//! Além da grade, o backend compõe as camadas RGBA devolvidas por
+//! [`rats_runtime::View::raster_layers`] (imagens, fórmulas e diagramas
+//! rasterizados pela aplicação), com filtro linear, transparência e recorte.
+//! O tamanho da célula em pixels chega à aplicação por
+//! [`rats_runtime::View::pixel_metrics_changed`] ao abrir a janela e a cada
+//! mudança de escala.
 
 mod present;
 
@@ -7,7 +14,7 @@ use ratatui::{Terminal, backend::Backend};
 use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
 use rats_core::Error;
 use rats_input::{Button, Chord, Event, Key, KeyState, Modifiers, Mouse};
-use rats_runtime::{Runtime, View};
+use rats_runtime::{PixelMetrics, Runtime, View};
 use std::{io, num::NonZeroU32, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
@@ -59,6 +66,11 @@ impl<A: View<M>, M> Driver<'_, A, M> {
             .into());
         }
         self.cell = (width, height);
+        self.runtime.set_pixel_metrics(PixelMetrics {
+            cell_width: width,
+            cell_height: height,
+            scale_factor: window.scale_factor(),
+        });
         let size = window.inner_size();
         self.terminal = None;
         let backend = pollster::block_on(
@@ -134,7 +146,20 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                     && window.inner_size().height > 0
                 {
                     self.runtime.invalidate();
+                    terminal
+                        .backend_mut()
+                        .post_processor_mut()
+                        .set_layers(self.runtime.raster_layers(), self.cell);
                     self.runtime.draw(terminal)?;
+                    // Layers that depend on the layout computed while drawing
+                    // appear in the next frame instead of waiting for input.
+                    if terminal
+                        .backend_mut()
+                        .post_processor_mut()
+                        .set_layers(self.runtime.raster_layers(), self.cell)
+                    {
+                        window.request_redraw();
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
