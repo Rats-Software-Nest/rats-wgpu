@@ -15,9 +15,10 @@ pollster = "0.4"
 ttf-parser = "0.25"
 rats-core = { git = "https://github.com/Rats-Software-Nest/rats-core", rev = "94bf7655a67a9447ab08fd4b23e8ec194d745900", version = "0.1.0" }
 rats-input = { git = "https://github.com/Rats-Software-Nest/rats-input", tag = "v0.1.1", version = "0.1.1" }
-rats-runtime = { git = "https://github.com/Rats-Software-Nest/rats-runtime", rev = "6c6680f693d7eb7d56ae29069b25ca990611812b", version = "0.1.0" }
+rats-runtime = { git = "https://github.com/Rats-Software-Nest/rats-runtime", rev = "d91f062dec9b3e757de1da8f6969030fb4f3455b", version = "0.1.0" }
 
 [dev-dependencies]
-rats-terminal = { git = "https://github.com/Rats-Software-Nest/rats-terminal", rev = "858226130e0c075b65fe2816b25e7f7c152553db", version = "0.1.0" }
-rats-widgets = { git = "https://github.com/Rats-Software-Nest/rats-widgets", rev = "5d9cc588efd4dfe5be87407fc44d83784297f2a5", version = "0.1.0" }
+naga = { version = "30", features = ["wgsl-in"] }
+rats-terminal = { git = "https://github.com/Rats-Software-Nest/rats-terminal", rev = "43bf602eb25e923c4c2156f5b20ca46443341b47", version = "0.1.0" }
+rats-widgets = { git = "https://github.com/Rats-Software-Nest/rats-widgets", rev = "a13f1e91d3aafca056bf93c540202d65dca9696f", version = "0.1.0" }
 rats-theme = { git = "https://github.com/Rats-Software-Nest/rats-theme", rev = "04ceb380c8b002c3250587f7d6be816a91709960", version = "0.1.1" }
