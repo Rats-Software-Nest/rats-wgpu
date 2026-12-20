@@ -1893,16 +1893,6 @@ source = "git+https://github.com/Rats-Software-Nest/rats-input?tag=v0.1.1#6d61aa
 [[package]]
 name = "rats-runtime"
 version = "0.1.0"
-source = "git+https://github.com/Rats-Software-Nest/rats-runtime?rev=6c6680f693d7eb7d56ae29069b25ca990611812b#6c6680f693d7eb7d56ae29069b25ca990611812b"
-dependencies = [
- "ratatui",
- "rats-core",
- "rats-input",
-]
-
-[[package]]
-name = "rats-runtime"
-version = "0.1.0"
 source = "git+https://github.com/Rats-Software-Nest/rats-runtime?rev=d91f062dec9b3e757de1da8f6969030fb4f3455b#d91f062dec9b3e757de1da8f6969030fb4f3455b"
 dependencies = [
  "libc",
@@ -1914,12 +1904,12 @@ dependencies = [
 [[package]]
 name = "rats-terminal"
 version = "0.1.0"
-source = "git+https://github.com/Rats-Software-Nest/rats-terminal?rev=858226130e0c075b65fe2816b25e7f7c152553db#858226130e0c075b65fe2816b25e7f7c152553db"
+source = "git+https://github.com/Rats-Software-Nest/rats-terminal?rev=43bf602eb25e923c4c2156f5b20ca46443341b47#43bf602eb25e923c4c2156f5b20ca46443341b47"
 dependencies = [
  "crossterm",
  "ratatui",
  "rats-input",
- "rats-runtime 0.1.0 (git+https://github.com/Rats-Software-Nest/rats-runtime?rev=6c6680f693d7eb7d56ae29069b25ca990611812b)",
+ "rats-runtime",
 ]
 
 [[package]]
@@ -1942,7 +1932,7 @@ dependencies = [
  "ratatui-wgpu",
  "rats-core",
  "rats-input",
- "rats-runtime 0.1.0 (git+https://github.com/Rats-Software-Nest/rats-runtime?rev=d91f062dec9b3e757de1da8f6969030fb4f3455b)",
+ "rats-runtime",
  "rats-terminal",
  "rats-theme",
  "rats-widgets",
@@ -1953,7 +1943,7 @@ dependencies = [
 [[package]]
 name = "rats-widgets"
 version = "0.1.0"
-source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=5d9cc588efd4dfe5be87407fc44d83784297f2a5#5d9cc588efd4dfe5be87407fc44d83784297f2a5"
+source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=a13f1e91d3aafca056bf93c540202d65dca9696f#a13f1e91d3aafca056bf93c540202d65dca9696f"
 dependencies = [
  "rats-widgets-core",
  "rats-widgets-tui",
@@ -1962,21 +1952,22 @@ dependencies = [
 [[package]]
 name = "rats-widgets-core"
 version = "0.1.0"
-source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=5d9cc588efd4dfe5be87407fc44d83784297f2a5#5d9cc588efd4dfe5be87407fc44d83784297f2a5"
+source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=a13f1e91d3aafca056bf93c540202d65dca9696f#a13f1e91d3aafca056bf93c540202d65dca9696f"
 dependencies = [
  "rats-assets",
  "rats-input",
+ "unicode-segmentation",
 ]
 
 [[package]]
 name = "rats-widgets-layout"
 version = "0.1.0"
-source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=5d9cc588efd4dfe5be87407fc44d83784297f2a5#5d9cc588efd4dfe5be87407fc44d83784297f2a5"
+source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=a13f1e91d3aafca056bf93c540202d65dca9696f#a13f1e91d3aafca056bf93c540202d65dca9696f"
 
 [[package]]
 name = "rats-widgets-tui"
 version = "0.1.0"
-source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=5d9cc588efd4dfe5be87407fc44d83784297f2a5#5d9cc588efd4dfe5be87407fc44d83784297f2a5"
+source = "git+https://github.com/Rats-Software-Nest/rats-widgets?rev=a13f1e91d3aafca056bf93c540202d65dca9696f#a13f1e91d3aafca056bf93c540202d65dca9696f"
 dependencies = [
  "pulldown-cmark",
  "ratatui",
