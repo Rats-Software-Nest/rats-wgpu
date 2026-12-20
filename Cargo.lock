@@ -1901,6 +1901,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rats-runtime"
+version = "0.1.0"
+source = "git+https://github.com/Rats-Software-Nest/rats-runtime?rev=d91f062dec9b3e757de1da8f6969030fb4f3455b#d91f062dec9b3e757de1da8f6969030fb4f3455b"
+dependencies = [
+ "libc",
+ "ratatui",
+ "rats-core",
+ "rats-input",
+]
+
+[[package]]
 name = "rats-terminal"
 version = "0.1.0"
 source = "git+https://github.com/Rats-Software-Nest/rats-terminal?rev=858226130e0c075b65fe2816b25e7f7c152553db#858226130e0c075b65fe2816b25e7f7c152553db"
@@ -1908,7 +1919,7 @@ dependencies = [
  "crossterm",
  "ratatui",
  "rats-input",
- "rats-runtime",
+ "rats-runtime 0.1.0 (git+https://github.com/Rats-Software-Nest/rats-runtime?rev=6c6680f693d7eb7d56ae29069b25ca990611812b)",
 ]
 
 [[package]]
@@ -1925,12 +1936,13 @@ dependencies = [
 name = "rats-wgpu"
 version = "0.1.0"
 dependencies = [
+ "naga",
  "pollster",
  "ratatui",
  "ratatui-wgpu",
  "rats-core",
  "rats-input",
- "rats-runtime",
+ "rats-runtime 0.1.0 (git+https://github.com/Rats-Software-Nest/rats-runtime?rev=d91f062dec9b3e757de1da8f6969030fb4f3455b)",
  "rats-terminal",
  "rats-theme",
  "rats-widgets",

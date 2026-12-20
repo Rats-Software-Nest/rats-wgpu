@@ -2,6 +2,8 @@
 
 Janela winit, renderização de células pela GPU, dimensionamento por escala, entrada compartilhada e tipografia fornecida pela aplicação. Unicode e ícones dependem da cobertura da fonte. O cursor nativo da interface segue a limitação do renderer upstream.
 
+A janela também compõe as camadas raster da aplicação (`View::raster_layers` do rats-runtime): imagens, fórmulas e diagramas em RGBA, desenhados sobre a grade com filtro linear, transparência, `Fit` (`Fill`, `Contain`, `Cover`) e recorte para conteúdo rolado. Imagens maiores que o limite da GPU são reduzidas. A aplicação recebe o tamanho da célula em pixels por `View::pixel_metrics_changed` para rasterizar na resolução final.
+
 ## Desenvolvimento
 
 Requer Rust 1.92 ou posterior. As dependências rats vêm do GitHub por `git`, fixadas em tag de release ou em `rev` da `main`, então o crate compila isolado e também como dependência Git de outros projetos. Todos os consumidores devem usar a mesma referência para cada biblioteca, senão o Cargo trata as cópias como crates diferentes. Este crate usa `rats-core`, `rats-input`, `rats-runtime`, `rats-terminal`, `rats-theme`, `rats-widgets`.
@@ -22,4 +24,7 @@ O exemplo integrado aceita uma fonte monoespaçada instalada. Use Escape para en
 ```sh
 cargo run --locked --example dual -- /caminho/MonaspiceXeNerdFontMono-Regular.otf
 cargo run --locked --example dual -- --terminal
+cargo run --locked --example raster -- /caminho/MonaspiceXeNerdFontMono-Regular.otf
 ```
+
+O exemplo `raster` mostra os três modos de ajuste; as setas rolam as imagens.
