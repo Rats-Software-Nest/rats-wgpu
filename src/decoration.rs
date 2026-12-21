@@ -38,7 +38,10 @@ const RIGHT: f64 = 18.0;
 /// Metade do lado dos ícones e espessura do traço.
 const ICON: f64 = 3.5;
 const ICON_STROKE: f64 = 1.5;
-const TITLE_SIZE: f64 = 14.0;
+/// Corpo do título do GNOME (fonte da interface, 11 pt em negrito), medido no em.
+const TITLE_POINTS: f64 = 11.0;
+/// Deslocamento do negrito sintético, em pixels lógicos: a aplicação só fornece a fonte regular.
+const TITLE_EMBOLDEN: f64 = 0.6;
 const TITLE_PADDING: f64 = 12.0;
 /// Faixa interna das bordas que redimensiona a janela.
 const EDGE: f64 = 4.0;
@@ -361,7 +364,12 @@ impl<'a> TitleBar<'a> {
     /// Título centrado na janela, encurtado com reticências antes dos botões.
     fn title(&self, pixmap: &mut Pixmap, limit: f32, center_y: f32) {
         let Some(font) = &self.font else { return };
-        let scaled = font.as_scaled((TITLE_SIZE * self.scale) as f32);
+        // `as_scaled` mede a altura da caixa da fonte, que nas Nerd Fonts é bem
+        // maior que o em; o tamanho em pontos usa o em, como o GTK.
+        let Some(size) = font.pt_to_px_scale((TITLE_POINTS * self.scale) as f32) else {
+            return;
+        };
+        let scaled = font.as_scaled(size);
         let padding = TITLE_PADDING as f32 * self.scale as f32;
         let available = limit - padding;
         if available <= 0.0 {
@@ -396,10 +404,17 @@ impl<'a> TitleBar<'a> {
         let x = ((width - text_width) / 2.0)
             .min(limit - text_width)
             .max(padding);
-        let baseline = center_y + (scaled.ascent() + scaled.descent()) / 2.0;
+        // Centra pelas maiúsculas, não pela caixa da fonte, que inclui os ícones.
+        let cap = font
+            .outline_glyph(scaled.scaled_glyph('H'))
+            .map_or(scaled.ascent() * 0.7, |outline| {
+                outline.px_bounds().height()
+            });
+        let baseline = (center_y + cap / 2.0).round();
         let [r, g, b] = self.palette.title;
         let (stride, rows) = (pixmap.width() as i32, pixmap.height() as i32);
-        let data = pixmap.data_mut();
+        let bold = (TITLE_EMBOLDEN * self.scale) as f32;
+        let mut coverage = vec![0.0f32; (stride * rows) as usize];
         let mut caret = x;
         let mut previous = None;
         for c in text.chars() {
@@ -407,27 +422,35 @@ impl<'a> TitleBar<'a> {
             if let Some(previous) = previous {
                 caret += scaled.kern(previous, id);
             }
-            let glyph =
-                id.with_scale_and_position(scaled.scale(), ab_glyph::point(caret, baseline));
+            for shift in [0.0, bold] {
+                let glyph = id.with_scale_and_position(
+                    scaled.scale(),
+                    ab_glyph::point(caret + shift, baseline),
+                );
+                let Some(outline) = font.outline_glyph(glyph) else {
+                    continue;
+                };
+                let bounds = outline.px_bounds();
+                outline.draw(|gx, gy, value| {
+                    let px = bounds.min.x as i32 + gx as i32;
+                    let py = bounds.min.y as i32 + gy as i32;
+                    if px >= 0 && py >= 0 && px < stride && py < rows {
+                        let cell = &mut coverage[(py * stride + px) as usize];
+                        *cell = cell.max(value.clamp(0.0, 1.0));
+                    }
+                });
+            }
             caret += scaled.h_advance(id);
             previous = Some(id);
-            let Some(outline) = font.outline_glyph(glyph) else {
-                continue;
-            };
-            let bounds = outline.px_bounds();
-            outline.draw(|gx, gy, coverage| {
-                let px = bounds.min.x as i32 + gx as i32;
-                let py = bounds.min.y as i32 + gy as i32;
-                if px < 0 || py < 0 || px >= stride || py >= rows {
-                    return;
-                }
-                let i = (py as usize * stride as usize + px as usize) * 4;
-                let a = coverage.clamp(0.0, 1.0);
-                for (channel, value) in data[i..i + 3].iter_mut().zip([r, g, b]) {
+        }
+        let data = pixmap.data_mut();
+        for (pixel, a) in data.chunks_exact_mut(4).zip(coverage) {
+            if a > 0.0 {
+                for (channel, value) in pixel[..3].iter_mut().zip([r, g, b]) {
                     *channel =
                         (f32::from(value) * a + f32::from(*channel) * (1.0 - a)).round() as u8;
                 }
-            });
+            }
         }
     }
 }
