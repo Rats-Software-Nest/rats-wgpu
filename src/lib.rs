@@ -6,30 +6,47 @@
 //! O tamanho da célula em pixels chega à aplicação por
 //! [`rats_runtime::View::pixel_metrics_changed`] ao abrir a janela e a cada
 //! mudança de escala.
+//!
+//! No Wayland a janela desenha a própria barra de título com as medidas e as
+//! cores do rats-gtk-theme (veja [`Decorations`]), em vez da barra do
+//! `sctk-adwaita`, que não segue o tema GTK.
 
+mod decoration;
 mod present;
 
+pub use decoration::Decorations;
+use decoration::{Control, Hit, TitleBar};
 use present::Present;
 use ratatui::{Terminal, backend::Backend};
-use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
+use ratatui_wgpu::{Builder, Dimensions, Font, Viewport, WgpuBackend};
 use rats_core::Error;
 use rats_input::{Button, Chord, Event, Key, KeyState, Modifiers, Mouse};
 use rats_runtime::{PixelMetrics, Runtime, View};
-use std::{io, num::NonZeroU32, sync::Arc, time::Instant};
+use std::{
+    io,
+    num::NonZeroU32,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key as WindowKey, NamedKey},
-    window::{Window, WindowId},
+    window::{CursorIcon, Window, WindowId},
 };
+
+/// Intervalo do clique duplo na barra, o padrão do GTK.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// Configuração inicial. Use bytes da Monaspice Xe Nerd Font Mono instalada pela aplicação.
 pub struct Options<'a> {
     pub title: &'a str,
     pub font: &'a [u8],
     pub logical_font_height: NonZeroU32,
+    /// Moldura da janela; [`Decorations::Auto`] usa a barra rats no Wayland.
+    pub decorations: Decorations,
 }
 
 struct Driver<'a, A: View<M>, M> {
@@ -42,9 +59,12 @@ struct Driver<'a, A: View<M>, M> {
     modifiers: Modifiers,
     pointer: Option<PhysicalPosition<f64>>,
     pressed: Vec<Button>,
+    bar: Option<TitleBar<'a>>,
+    cursor: CursorIcon,
+    last_bar_click: Option<Instant>,
 }
 
-impl<A: View<M>, M> Driver<'_, A, M> {
+impl<'a, A: View<M>, M> Driver<'a, A, M> {
     fn build(&mut self) -> Result<(), Error> {
         let window = self.window.as_ref().expect("janela criada").clone();
         let font = Font::new(self.options.font)
@@ -72,16 +92,28 @@ impl<A: View<M>, M> Driver<'_, A, M> {
             scale_factor: window.scale_factor(),
         });
         let size = window.inner_size();
+        let offset = if let Some(bar) = &mut self.bar {
+            bar.set_scale(window.scale_factor());
+            bar.set_width(size.width);
+            bar.height()
+        } else {
+            0
+        };
         self.terminal = None;
-        let backend = pollster::block_on(
+        let mut backend = pollster::block_on(
             Builder::<Present>::from_font(font)
                 .with_font_size_px(height)
+                .with_viewport(Viewport::Shrink {
+                    width: 0,
+                    height: offset,
+                })
                 .with_dimensions(Dimensions {
                     width: NonZeroU32::new(size.width.max(width)).unwrap(),
-                    height: NonZeroU32::new(size.height.max(height)).unwrap(),
+                    height: NonZeroU32::new(size.height.max(offset + height)).unwrap(),
                 })
                 .build_with_target(window),
         )?;
+        backend.post_processor_mut().set_offset(offset);
         self.terminal = Some(Terminal::new(backend)?);
         self.resized()
     }
@@ -102,8 +134,107 @@ impl<A: View<M>, M> Driver<'_, A, M> {
         Ok(())
     }
 
+    fn offset(&self) -> u32 {
+        self.bar.as_ref().map_or(0, TitleBar::height)
+    }
+
+    /// Where the pointer is, as far as the title bar is concerned.
+    fn bar_hit(&self) -> Option<Hit> {
+        let (bar, window, pointer) = (self.bar.as_ref()?, self.window.as_ref()?, self.pointer?);
+        let size = window.inner_size();
+        Some(bar.hit((pointer.x, pointer.y), (size.width, size.height)))
+    }
+
+    fn set_cursor(&mut self, cursor: CursorIcon) {
+        if self.cursor != cursor
+            && let Some(window) = &self.window
+        {
+            window.set_cursor(cursor);
+            self.cursor = cursor;
+        }
+    }
+
+    fn redraw_bar(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Handles the pointer over the title bar and the resize edges. Returns
+    /// false when the event belongs to the cells.
+    fn bar_pointer(&mut self, button: Option<(MouseButton, ElementState)>) -> bool {
+        // A drag that started in the cells stays there until released.
+        if !self.pressed.is_empty() {
+            return false;
+        }
+        let Some(hit) = self.bar_hit() else {
+            return false;
+        };
+        let (Some(bar), Some(window)) = (self.bar.as_mut(), self.window.clone()) else {
+            return false;
+        };
+        let changed = bar.set_pointer(Some(hit));
+        let captured = bar.pressed();
+        if changed {
+            window.request_redraw();
+        }
+        self.set_cursor(hit.cursor());
+        let in_bar = captured || hit != Hit::Content;
+        let Some((button, state)) = button else {
+            return in_bar;
+        };
+        let bar = self.bar.as_mut().expect("barra presente");
+        match (button, state, hit) {
+            (MouseButton::Left, ElementState::Released, _) if bar.pressed() => {
+                let control = bar.release();
+                window.request_redraw();
+                match control {
+                    Some(Control::Close) => {
+                        self.input(Event::Close);
+                        self.runtime.stop();
+                    }
+                    Some(Control::Maximize) => window.set_maximized(!bar.maximized()),
+                    Some(Control::Minimize) => window.set_minimized(true),
+                    None => {}
+                }
+                return true;
+            }
+            (_, _, Hit::Content) => return false,
+            (MouseButton::Left, ElementState::Pressed, Hit::Resize(direction)) => {
+                let _ = window.drag_resize_window(direction);
+            }
+            (MouseButton::Left, ElementState::Pressed, Hit::Control(control)) => {
+                bar.press(control);
+                window.request_redraw();
+            }
+            (MouseButton::Left, ElementState::Pressed, Hit::Bar) => {
+                let now = Instant::now();
+                if self
+                    .last_bar_click
+                    .is_some_and(|last| now.duration_since(last) <= DOUBLE_CLICK)
+                {
+                    self.last_bar_click = None;
+                    window.set_maximized(!bar.maximized());
+                } else {
+                    self.last_bar_click = Some(now);
+                    let _ = window.drag_window();
+                }
+            }
+            (MouseButton::Right, ElementState::Pressed, Hit::Bar) => {
+                if let Some(pointer) = self.pointer {
+                    window.show_window_menu(pointer);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn mouse(&mut self, action: Mouse) {
-        let Some(pointer) = self.pointer else { return };
+        let Some(mut pointer) = self.pointer else {
+            return;
+        };
+        pointer.y -= f64::from(self.offset());
         let Some(terminal) = &self.terminal else {
             return;
         };
@@ -129,13 +260,19 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                 self.runtime.stop();
             }
             WindowEvent::Resized(size) => {
+                let offset = self.offset();
+                if let (Some(bar), Some(window)) = (&mut self.bar, &self.window) {
+                    bar.set_width(size.width);
+                    bar.set_maximized(window.is_maximized());
+                }
                 if let Some(terminal) = &mut self.terminal
                     && size.width > 0
                     && size.height > 0
                 {
-                    terminal
-                        .backend_mut()
-                        .resize(size.width.max(self.cell.0), size.height.max(self.cell.1));
+                    terminal.backend_mut().resize(
+                        size.width.max(self.cell.0),
+                        size.height.max(offset + self.cell.1),
+                    );
                     self.resized()?;
                 }
             }
@@ -146,6 +283,9 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                     && window.inner_size().height > 0
                 {
                     self.runtime.invalidate();
+                    if let Some(image) = self.bar.as_mut().and_then(TitleBar::render_if_dirty) {
+                        terminal.backend_mut().post_processor_mut().set_bar(image);
+                    }
                     terminal
                         .backend_mut()
                         .post_processor_mut()
@@ -192,6 +332,10 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                 }
             }
             WindowEvent::Focused(value) => {
+                if let Some(bar) = &mut self.bar {
+                    bar.set_focused(value);
+                    self.redraw_bar();
+                }
                 if !value {
                     self.pressed.clear();
                     self.modifiers = Modifiers::default();
@@ -200,6 +344,9 @@ impl<A: View<M>, M> Driver<'_, A, M> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = Some(position);
+                if self.bar_pointer(None) {
+                    return Ok(());
+                }
                 self.mouse(
                     self.pressed
                         .last()
@@ -207,8 +354,18 @@ impl<A: View<M>, M> Driver<'_, A, M> {
                         .map_or(Mouse::Move, Mouse::Drag),
                 );
             }
-            WindowEvent::CursorLeft { .. } => self.pointer = None,
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = None;
+                if let Some(bar) = &mut self.bar
+                    && bar.set_pointer(None)
+                {
+                    self.redraw_bar();
+                }
+            }
             WindowEvent::MouseInput { button, state, .. } => {
+                if self.bar_pointer(Some((button, state))) {
+                    return Ok(());
+                }
                 let button = match button {
                     MouseButton::Left => Button::Left,
                     MouseButton::Middle => Button::Middle,
@@ -313,9 +470,17 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
             return;
         }
         let result = (|| -> Result<(), Error> {
+            let own = match self.options.decorations {
+                Decorations::Rats => true,
+                Decorations::System => false,
+                Decorations::Auto => is_wayland(event_loop),
+            };
+            self.bar = own.then(|| TitleBar::new(self.options.title, self.options.font));
             let attributes = Window::default_attributes()
                 .with_title(self.options.title)
-                .with_inner_size(LogicalSize::new(900, 600));
+                .with_decorations(!own)
+                .with_inner_size(LogicalSize::new(900, 600))
+                .with_min_inner_size(LogicalSize::new(160, 120));
             self.window = Some(Arc::new(event_loop.create_window(attributes)?));
             self.build()
         })();
@@ -331,6 +496,7 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
         self.pointer = None;
         self.pressed.clear();
         self.modifiers = Modifiers::default();
+        self.cursor = CursorIcon::Default;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -359,6 +525,37 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
     }
 }
 
+/// No Wayland o compositor não diz se desenha molduras antes de a janela
+/// existir; o GNOME nunca desenha, então a barra rats é o padrão ali.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "redox",
+        target_family = "wasm"
+    ))
+))]
+fn is_wayland(event_loop: &ActiveEventLoop) -> bool {
+    use winit::platform::wayland::ActiveEventLoopExtWayland;
+    event_loop.is_wayland()
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "redox",
+        target_family = "wasm"
+    ))
+)))]
+fn is_wayland(_: &ActiveEventLoop) -> bool {
+    false
+}
+
 /// Abre uma janela. Chame na thread principal das plataformas desktop.
 pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Result<(), Error> {
     let mut driver = Driver {
@@ -371,6 +568,9 @@ pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Resul
         modifiers: Modifiers::default(),
         pointer: None,
         pressed: Vec::new(),
+        bar: None,
+        cursor: CursorIcon::Default,
+        last_bar_click: None,
     };
     EventLoop::new()?.run_app(&mut driver)?;
     driver.error.take().map_or(Ok(()), Err)

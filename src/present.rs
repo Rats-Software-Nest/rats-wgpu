@@ -1,11 +1,18 @@
 use ratatui_wgpu::{PostProcessor, wgpu::*};
 use rats_runtime::{Projection, RasterLayer};
 
+use crate::decoration::BarImage;
+
 /// Presents the composed cells pixel-for-pixel and preserves their sRGB values,
-/// then draws the application's raster layers on top.
+/// then draws the application's raster layers on top. With the rats title bar,
+/// the cells start below it and the bar is drawn over the top rows.
 pub(crate) struct Present {
     pipeline: RenderPipeline,
     bindings: BindGroup,
+    origin: Buffer,
+    offset: u32,
+    bar: Option<Bar>,
+    bar_image: Option<BarImage>,
     device: Device,
     image_pipeline: RenderPipeline,
     sampler: Sampler,
@@ -13,6 +20,13 @@ pub(crate) struct Present {
     cell: (u32, u32),
     images: Vec<Image>,
     pending: bool,
+}
+
+/// The title bar texture and its quad.
+struct Bar {
+    height: u32,
+    quad: Buffer,
+    bindings: BindGroup,
 }
 
 /// A layer already uploaded to the GPU.
@@ -42,6 +56,62 @@ impl Present {
         !same
     }
 
+    /// Moves the cells down by `offset` physical pixels, the title bar height.
+    pub(crate) fn set_offset(&mut self, offset: u32) {
+        self.offset = offset;
+        self.pending = true;
+    }
+
+    /// Replaces the title bar image; it is uploaded on the next frame.
+    pub(crate) fn set_bar(&mut self, image: BarImage) {
+        self.bar_image = Some(image);
+        self.pending = true;
+    }
+
+    fn upload_bar(&mut self, queue: &Queue) {
+        let Some(image) = self.bar_image.take() else {
+            return;
+        };
+        let texture = self.upload_rgba(queue, (image.width, image.height), &image.rgba, u32::MAX);
+        let quad = self.quad_buffer();
+        let bindings = self.layer_bindings(&texture, &quad);
+        self.bar = Some(Bar {
+            height: image.height,
+            quad,
+            bindings,
+        });
+    }
+
+    fn quad_buffer(&self) -> Buffer {
+        self.device.create_buffer(&BufferDescriptor {
+            label: Some("rats raster quad"),
+            size: QUAD_BYTES,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn layer_bindings(&self, texture: &TextureView, quad: &Buffer) -> BindGroup {
+        self.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("rats raster layer"),
+            layout: &self.image_pipeline.get_bind_group_layout(0),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(texture),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: BindingResource::Sampler(&self.sampler),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: quad.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
     fn upload_layers(&mut self, queue: &Queue) {
         let old = std::mem::take(&mut self.images);
         let limit = self.device.limits().max_texture_dimension_2d;
@@ -50,30 +120,8 @@ impl Present {
                 Some(image) => image.texture.clone(),
                 None => self.upload(queue, layer, limit),
             };
-            let quad = self.device.create_buffer(&BufferDescriptor {
-                label: Some("rats raster quad"),
-                size: QUAD_BYTES,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bindings = self.device.create_bind_group(&BindGroupDescriptor {
-                label: Some("rats raster layer"),
-                layout: &self.image_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(&texture),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::Sampler(&self.sampler),
-                    },
-                    BindGroupEntry {
-                        binding: 2,
-                        resource: quad.as_entire_binding(),
-                    },
-                ],
-            });
+            let quad = self.quad_buffer();
+            let bindings = self.layer_bindings(&texture, &quad);
             self.images.push(Image {
                 layer: layer.clone(),
                 texture,
@@ -85,7 +133,18 @@ impl Present {
     }
 
     fn upload(&self, queue: &Queue, layer: &RasterLayer, limit: u32) -> TextureView {
-        let (width, height, pixels) = fit_texture(layer.dimensions(), layer.rgba(), limit);
+        self.upload_rgba(queue, layer.dimensions(), layer.rgba(), limit)
+    }
+
+    fn upload_rgba(
+        &self,
+        queue: &Queue,
+        dimensions: (u32, u32),
+        rgba: &[u8],
+        limit: u32,
+    ) -> TextureView {
+        let limit = limit.min(self.device.limits().max_texture_dimension_2d);
+        let (width, height, pixels) = fit_texture(dimensions, rgba, limit);
         let size = Extent3d {
             width,
             height,
@@ -114,24 +173,42 @@ impl Present {
         texture.create_view(&TextureViewDescriptor::default())
     }
 
-    fn bind(device: &Device, pipeline: &RenderPipeline, text: &TextureView) -> BindGroup {
+    fn bind(
+        device: &Device,
+        pipeline: &RenderPipeline,
+        text: &TextureView,
+        origin: &Buffer,
+    ) -> BindGroup {
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("rats cell texture"),
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::TextureView(text),
-            }],
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(text),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: origin.as_entire_binding(),
+                },
+            ],
         })
     }
 }
 
 const QUAD_BYTES: u64 = 32;
+const ORIGIN_BYTES: u64 = 16;
 
-/// Clip-space corners and texture region for one projected layer.
-fn quad_data(projection: &Projection, surface: (u32, u32)) -> [f32; 8] {
+fn quad_bytes(quad: [f32; 8]) -> Vec<u8> {
+    quad.iter().flat_map(|value| value.to_ne_bytes()).collect()
+}
+
+/// Clip-space corners and texture region for one projected layer. The
+/// projection is relative to the cell area, which starts `offset` pixels down.
+fn quad_data(projection: &Projection, surface: (u32, u32), offset: u32) -> [f32; 8] {
     let (width, height) = (f64::from(surface.0), f64::from(surface.1));
-    let d = projection.destination;
+    let mut d = projection.destination;
+    d.y += f64::from(offset);
     let s = projection.source;
     [
         (d.x / width * 2.0 - 1.0) as f32,
@@ -243,10 +320,20 @@ impl PostProcessor for Present {
             min_filter: FilterMode::Linear,
             ..Default::default()
         });
-        let bindings = Self::bind(device, &pipeline, text);
+        let origin = device.create_buffer(&BufferDescriptor {
+            label: Some("rats cell origin"),
+            size: ORIGIN_BYTES,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bindings = Self::bind(device, &pipeline, text, &origin);
         Self {
             pipeline,
             bindings,
+            origin,
+            offset: 0,
+            bar: None,
+            bar_image: None,
             device: device.clone(),
             image_pipeline,
             sampler,
@@ -258,7 +345,7 @@ impl PostProcessor for Present {
     }
 
     fn resize(&mut self, device: &Device, text: &TextureView, _: &SurfaceConfiguration) {
-        self.bindings = Self::bind(device, &self.pipeline, text);
+        self.bindings = Self::bind(device, &self.pipeline, text, &self.origin);
     }
 
     fn needs_update(&self) -> bool {
@@ -275,19 +362,35 @@ impl PostProcessor for Present {
     ) {
         if self.pending {
             self.upload_layers(queue);
+            self.upload_bar(queue);
         }
+        let offset = self.offset.min(config.height);
+        let origin: Vec<u8> = [0.0f32, offset as f32, 0.0, 0.0]
+            .iter()
+            .flat_map(|value| value.to_ne_bytes())
+            .collect();
+        queue.write_buffer(&self.origin, 0, &origin);
         // Projections depend on the surface size, so they are refreshed every frame.
         let size = (config.width, config.height);
-        let mut visible = Vec::with_capacity(self.images.len());
+        let cells = (config.width, config.height - offset);
+        let mut visible = Vec::with_capacity(self.images.len() + 1);
         for image in &self.images {
-            if let Some(projection) = image.layer.project(self.cell, size) {
-                let bytes: Vec<u8> = quad_data(&projection, size)
-                    .iter()
-                    .flat_map(|value| value.to_ne_bytes())
-                    .collect();
-                queue.write_buffer(&image.quad, 0, &bytes);
+            if let Some(projection) = image.layer.project(self.cell, cells) {
+                queue.write_buffer(
+                    &image.quad,
+                    0,
+                    &quad_bytes(quad_data(&projection, size, offset)),
+                );
                 visible.push(&image.bindings);
             }
+        }
+        if let Some(bar) = &self.bar
+            && offset > 0
+        {
+            let bottom = 1.0 - bar.height.min(config.height) as f32 / config.height as f32 * 2.0;
+            let quad = [-1.0, 1.0, 1.0, bottom, 0.0, 0.0, 1.0, 1.0];
+            queue.write_buffer(&bar.quad, 0, &quad_bytes(quad));
+            visible.push(&bar.bindings);
         }
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("rats present cells"),
@@ -327,8 +430,19 @@ mod tests {
         let projection = layer.project((10, 20), (200, 100)).unwrap();
         // 100x100 px no canto superior esquerdo de 200x100.
         assert_eq!(
-            quad_data(&projection, (200, 100)),
+            quad_data(&projection, (200, 100), 0),
             [-1.0, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn quads_start_below_the_title_bar() {
+        let layer = RasterLayer::new(Rect::new(0, 0, 10, 5), 1, 1, Arc::from(vec![0; 4])).unwrap();
+        let projection = layer.project((10, 10), (200, 150)).unwrap();
+        // 100x50 px logo abaixo de uma barra de 50 px numa janela 200x200.
+        assert_eq!(
+            quad_data(&projection, (200, 200), 50),
+            [-1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0]
         );
     }
 
