@@ -6,11 +6,13 @@
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
+    style::{Color, Style},
     widgets::{Block, Paragraph},
 };
 use rats_core::{AppInfo, Application, Error, Update};
 use rats_input::{Chord, Event as Input, Key, KeyState};
 use rats_runtime::{Event, Fit, PixelMetrics, Placement, RasterLayer, Runtime, View};
+use rats_theme::Theme;
 use std::{
     cell::Cell,
     io,
@@ -19,20 +21,29 @@ use std::{
     time::Duration,
 };
 
-/// Gradiente com um círculo semitransparente, gerado em memória.
+/// Gradiente com uma elipse de borda suavizada sobre fundo semitransparente,
+/// gerado em memória. A cobertura da borda é calculada por pixel, então a
+/// elipse continua lisa quando a imagem é ampliada pelo filtro linear.
 fn sample(width: u32, height: u32) -> Arc<[u8]> {
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let (w, h) = (width as f32, height as f32);
+    // Raio da elipse em cada eixo, em pixels.
+    let (rx, ry) = (0.35 * w, 0.35 * h);
     for y in 0..height {
         for x in 0..width {
-            let dx = x as f32 / width as f32 - 0.5;
-            let dy = y as f32 / height as f32 - 0.5;
-            let inside = dx * dx + dy * dy < 0.12;
-            let alpha = if inside { 255 } else { 120 };
+            let dx = (x as f32 + 0.5 - w / 2.0) / rx;
+            let dy = (y as f32 + 0.5 - h / 2.0) / ry;
+            // Distância aproximada até a borda, em pixels, para meio pixel de transição.
+            let radius = (dx * dx + dy * dy).sqrt();
+            // |∇radius| em pixels; dividir por ele converte a distância normalizada.
+            let gradient = radius / ((dx / rx).powi(2) + (dy / ry).powi(2)).sqrt().max(1e-6);
+            let coverage = ((1.0 - radius) * gradient + 0.5).clamp(0.0, 1.0);
+            let mix = |inside: f32, outside: f32| inside * coverage + outside * (1.0 - coverage);
             rgba.extend([
                 (x * 255 / width) as u8,
                 (y * 255 / height) as u8,
-                if inside { 0x22 } else { 0xcc },
-                alpha,
+                mix(34.0, 204.0) as u8,
+                mix(255.0, 120.0) as u8,
             ]);
         }
     }
@@ -40,6 +51,7 @@ fn sample(width: u32, height: u32) -> Arc<[u8]> {
 }
 
 struct Demo {
+    theme: Theme,
     image: Arc<[u8]>,
     scroll: i32,
     metrics: Option<PixelMetrics>,
@@ -82,6 +94,9 @@ impl Application for Demo {
 
 impl View<()> for Demo {
     fn draw(&self, frame: &mut Frame<'_>) {
+        // Fundo e texto do tema rats Original v1 em toda a janela.
+        let base = self.theme.base_style();
+        frame.render_widget(Block::new().style(base), frame.area());
         let [header, body] =
             Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(frame.area());
         let metrics = self.metrics.map_or("sem métricas".into(), |m| {
@@ -91,13 +106,17 @@ impl View<()> for Demo {
             )
         });
         frame.render_widget(
-            Paragraph::new(format!("Fill | Contain | Cover · setas rolam · {metrics}")),
+            Paragraph::new(format!("Fill | Contain | Cover · setas rolam · {metrics}")).style(base),
             header,
         );
         let columns = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(body);
         let mut inner = [Rect::default(); 3];
         for (i, (area, title)) in columns.iter().zip(["Fill", "Contain", "Cover"]).enumerate() {
-            let block = Block::bordered().title(title);
+            let border = self.theme.ui("border").unwrap_or(Color::Reset);
+            let block = Block::bordered()
+                .title(title)
+                .style(base)
+                .border_style(Style::new().fg(border));
             inner[i] = block.inner(*area);
             frame.render_widget(block, *area);
         }
@@ -134,6 +153,7 @@ fn main() -> Result<(), Error> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "informe o caminho da fonte"))?;
     let font = std::fs::read(font)?;
     let app = Demo {
+        theme: Theme::original(),
         image: sample(320, 200),
         scroll: 0,
         metrics: None,
