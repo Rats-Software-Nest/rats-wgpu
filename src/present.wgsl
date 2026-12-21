@@ -1,4 +1,6 @@
 @group(0) @binding(0) var cells: texture_2d<f32>;
+// Deslocamento da grade em pixels físicos: y é a altura da barra de título rats.
+@group(0) @binding(1) var<uniform> origin: vec4<f32>;
 
 @vertex
 fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -7,8 +9,8 @@ fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32>
 }
 
 fn cell_pixel(position: vec4<f32>) -> vec4<f32> {
-    let point = vec2<i32>(position.xy);
-    if any(vec2<u32>(point) >= textureDimensions(cells)) {
+    let point = vec2<i32>(position.xy - origin.xy);
+    if any(point < vec2(0)) || any(vec2<u32>(point) >= textureDimensions(cells)) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
     return textureLoad(cells, point, 0);

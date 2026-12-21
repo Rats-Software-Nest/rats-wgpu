@@ -152,6 +152,12 @@ fn main() -> Result<(), Error> {
         .nth(1)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "informe o caminho da fonte"))?;
     let font = std::fs::read(font)?;
+    // `--barra-rats` força a barra própria também fora do Wayland, para conferi-la no Xorg.
+    let decorations = if std::env::args().any(|arg| arg == "--barra-rats") {
+        rats_wgpu::Decorations::Rats
+    } else {
+        rats_wgpu::Decorations::Auto
+    };
     let app = Demo {
         theme: Theme::original(),
         image: sample(320, 200),
@@ -167,6 +173,7 @@ fn main() -> Result<(), Error> {
             title,
             font: &font,
             logical_font_height: NonZeroU32::new(18).unwrap(),
+            decorations,
         },
     )
 }
