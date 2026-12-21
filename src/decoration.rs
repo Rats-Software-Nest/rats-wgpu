@@ -444,7 +444,7 @@ impl<'a> TitleBar<'a> {
             previous = Some(id);
         }
         let data = pixmap.data_mut();
-        for (pixel, a) in data.chunks_exact_mut(4).zip(coverage) {
+        for (pixel, a) in data.as_chunks_mut::<4>().0.iter_mut().zip(coverage) {
             if a > 0.0 {
                 for (channel, value) in pixel[..3].iter_mut().zip([r, g, b]) {
                     *channel =
