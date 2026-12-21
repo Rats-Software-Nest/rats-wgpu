@@ -29,4 +29,4 @@ cargo run --locked --example dual -- --terminal
 cargo run --locked --example raster -- /caminho/MonaspiceXeNerdFontMono-Regular.otf
 ```
 
-O exemplo `raster` mostra os três modos de ajuste; as setas rolam as imagens.
+O exemplo `raster` mostra os três modos de ajuste; as setas rolam as imagens. Acrescente `--barra-rats` depois da fonte para ver a barra de título própria também no Xorg.
