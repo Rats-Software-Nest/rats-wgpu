@@ -72,6 +72,7 @@ fn main() -> Result<(), Error> {
                 title,
                 font: &font,
                 logical_font_height: NonZeroU32::new(18).unwrap(),
+                decorations: rats_wgpu::Decorations::Auto,
             },
         )?;
     }
