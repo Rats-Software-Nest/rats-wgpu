@@ -31,7 +31,7 @@ use std::{
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key as WindowKey, NamedKey},
     window::{CursorIcon, Window, WindowId},
@@ -86,6 +86,7 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
             .into());
         }
         self.cell = (width, height);
+        window.set_ime_allowed(true);
         self.runtime.set_pixel_metrics(PixelMetrics {
             cell_width: width,
             cell_height: height,
@@ -330,7 +331,18 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
                         state,
                     ));
                 }
+                if let Some(text) = typed_text(event.text.as_deref(), self.modifiers, state) {
+                    self.input(Event::Text(text));
+                }
             }
+            WindowEvent::Ime(Ime::Commit(text)) => self.input(Event::Text(text)),
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                self.input(Event::Composition { text, cursor });
+            }
+            WindowEvent::Ime(Ime::Disabled) => self.input(Event::Composition {
+                text: String::new(),
+                cursor: None,
+            }),
             WindowEvent::Focused(value) => {
                 if let Some(bar) = &mut self.bar {
                     bar.set_focused(value);
@@ -414,6 +426,20 @@ fn grid_position(
     let row = point.y / f64::from(cell.1);
     (col >= 0.0 && row >= 0.0 && col < f64::from(grid.0) && row < f64::from(grid.1))
         .then_some((col as u16, row as u16))
+}
+
+/// Texto confirmado por uma tecla, com caixa e acentos de teclas mortas.
+///
+/// Atalhos (Ctrl sem AltGr, Super) e caracteres de controle não viram texto:
+/// chegam só como [`Event::Key`].
+fn typed_text(text: Option<&str>, modifiers: Modifiers, state: KeyState) -> Option<String> {
+    let text = text?;
+    (state != KeyState::Release
+        && !modifiers.super_key
+        && (!modifiers.control || modifiers.alt)
+        && !text.is_empty()
+        && !text.chars().any(char::is_control))
+    .then(|| text.to_owned())
 }
 
 fn normalize_key(key: &WindowKey) -> Option<Key> {
@@ -579,6 +605,44 @@ pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texto_digitado_preserva_caixa_e_acento_e_ignora_atalhos() {
+        let none = Modifiers::default();
+        let ctrl = Modifiers {
+            control: true,
+            ..none
+        };
+        let altgr = Modifiers {
+            control: true,
+            alt: true,
+            ..none
+        };
+        let press = KeyState::Press;
+        assert_eq!(typed_text(Some("Ã"), none, press).as_deref(), Some("Ã"));
+        assert_eq!(
+            typed_text(Some("ç"), none, KeyState::Repeat).as_deref(),
+            Some("ç")
+        );
+        assert_eq!(typed_text(Some("€"), altgr, press).as_deref(), Some("€"));
+        assert_eq!(typed_text(Some("a"), none, KeyState::Release), None);
+        assert_eq!(typed_text(Some("k"), ctrl, press), None);
+        assert_eq!(
+            typed_text(
+                Some("a"),
+                Modifiers {
+                    super_key: true,
+                    ..none
+                },
+                press
+            ),
+            None
+        );
+        assert_eq!(typed_text(Some("\r"), none, press), None);
+        assert_eq!(typed_text(Some("\u{8}"), none, press), None);
+        assert_eq!(typed_text(Some(""), none, press), None);
+        assert_eq!(typed_text(None, none, press), None);
+    }
 
     #[test]
     fn maps_cell_positions_without_including_unused_margins() {
