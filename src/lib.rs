@@ -10,15 +10,25 @@
 //! No Wayland a janela desenha a própria barra de título com as medidas e as
 //! cores do rats-gtk-theme (veja [`Decorations`]), em vez da barra do
 //! `sctk-adwaita`, que não segue o tema GTK.
+//!
+//! Os pedidos de [`rats_runtime::View::take_clipboard_request`] usam o clipboard
+//! do sistema. Fontes de negrito e de reserva, ícone e título dinâmico entram por
+//! [`WindowResources`].
 
+mod clipboard;
 mod decoration;
+mod fonts;
 mod present;
+mod title;
 
+use clipboard::SystemClipboard;
 pub use decoration::Decorations;
 use decoration::{Control, Hit, TitleBar};
+use fonts::FontSet;
+pub use fonts::{FontFamily, FontStyles, SystemFonts, system_monospace};
 use present::Present;
 use ratatui::{Terminal, backend::Backend};
-use ratatui_wgpu::{Builder, Dimensions, Font, Viewport, WgpuBackend};
+use ratatui_wgpu::{Builder, Dimensions, Viewport, WgpuBackend};
 use rats_core::Error;
 use rats_input::{Button, Chord, Event, Key, KeyState, Modifiers, Mouse};
 use rats_runtime::{PixelMetrics, Runtime, View};
@@ -28,13 +38,14 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use title::WindowTitle;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key as WindowKey, NamedKey},
-    window::{CursorIcon, Window, WindowId},
+    window::{CursorIcon, Window, WindowAttributes, WindowId},
 };
 
 /// Intervalo do clique duplo na barra, o padrão do GTK.
@@ -49,9 +60,29 @@ pub struct Options<'a> {
     pub decorations: Decorations,
 }
 
+/// Recursos opcionais da janela. Preencha o resto com `..Default::default()`.
+#[derive(Default)]
+pub struct WindowResources<'a> {
+    /// Negrito e itálico da fonte principal. Sem a fonte do negrito, ele fica
+    /// igual ao texto comum.
+    pub styles: FontStyles<'a>,
+    /// Fontes consultadas, na ordem, quando a principal não tem um caractere.
+    pub fallback_fonts: &'a [&'a [u8]],
+    /// Ícone da janela. O Wayland usa o do arquivo `.desktop`.
+    pub icon: Option<winit::window::Icon>,
+    /// Muda o título depois que a janela abriu.
+    pub title: Option<WindowTitle>,
+}
+
 struct Driver<'a, A: View<M>, M> {
     runtime: Runtime<A, M>,
     options: Options<'a>,
+    fonts: &'a FontSet<'a>,
+    icon: Option<winit::window::Icon>,
+    title_changes: Option<WindowTitle>,
+    title: String,
+    clipboard: SystemClipboard,
+    scroll: (f64, f64),
     window: Option<Arc<Window>>,
     terminal: Option<Terminal<WgpuBackend<'a, 'static, Present>>>,
     error: Option<Error>,
@@ -67,7 +98,9 @@ struct Driver<'a, A: View<M>, M> {
 impl<'a, A: View<M>, M> Driver<'a, A, M> {
     fn build(&mut self) -> Result<(), Error> {
         let window = self.window.as_ref().expect("janela criada").clone();
-        let font = Font::new(self.options.font)
+        let font = self
+            .fonts
+            .main()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "fonte inválida"))?;
         let face = ttf_parser::Face::parse(self.options.font, 0)?;
         let height = (f64::from(self.options.logical_font_height.get()) * window.scale_factor())
@@ -103,6 +136,10 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
         self.terminal = None;
         let mut backend = pollster::block_on(
             Builder::<Present>::from_font(font)
+                .with_regular_fonts(self.fonts.regular())
+                .with_bold_fonts(self.fonts.bold())
+                .with_italic_fonts(self.fonts.italic())
+                .with_bold_italic_fonts(self.fonts.bold_italic())
                 .with_font_size_px(height)
                 .with_viewport(Viewport::Shrink {
                     width: 0,
@@ -155,6 +192,21 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
         }
     }
 
+    fn update_title(&mut self) {
+        let changed = self.title_changes.as_ref().and_then(WindowTitle::take);
+        let Some(title) = changed.filter(|title| *title != self.title) else {
+            return;
+        };
+        if let Some(window) = &self.window {
+            window.set_title(&title);
+        }
+        if let Some(bar) = &mut self.bar {
+            bar.set_title(&title);
+            self.redraw_bar();
+        }
+        self.title = title;
+    }
+
     fn redraw_bar(&self) {
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -190,10 +242,7 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
                 let control = bar.release();
                 window.request_redraw();
                 match control {
-                    Some(Control::Close) => {
-                        self.input(Event::Close);
-                        self.runtime.stop();
-                    }
+                    Some(Control::Close) => self.runtime.request_window_close(),
                     Some(Control::Maximize) => window.set_maximized(!bar.maximized()),
                     Some(Control::Minimize) => window.set_minimized(true),
                     None => {}
@@ -256,10 +305,7 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
 
     fn handle(&mut self, event: WindowEvent) -> Result<(), Error> {
         match event {
-            WindowEvent::CloseRequested => {
-                self.input(Event::Close);
-                self.runtime.stop();
-            }
+            WindowEvent::CloseRequested => self.runtime.request_window_close(),
             WindowEvent::Resized(size) => {
                 let offset = self.offset();
                 if let (Some(bar), Some(window)) = (&mut self.bar, &self.window) {
@@ -343,6 +389,7 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
                 text: String::new(),
                 cursor: None,
             }),
+            WindowEvent::DroppedFile(path) => self.input(Event::DroppedFile(path)),
             WindowEvent::Focused(value) => {
                 if let Some(bar) = &mut self.bar {
                     bar.set_focused(value);
@@ -350,6 +397,7 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
                 }
                 if !value {
                     self.pressed.clear();
+                    self.scroll = (0.0, 0.0);
                     self.modifiers = Modifiers::default();
                 }
                 self.input(Event::Focus(value));
@@ -400,12 +448,19 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
             WindowEvent::MouseWheel { delta, .. } => {
                 let (x, y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (f64::from(x), f64::from(y)),
-                    MouseScrollDelta::PixelDelta(position) => (position.x, position.y),
+                    MouseScrollDelta::PixelDelta(position) => (
+                        position.x / f64::from(self.cell.0.max(1)),
+                        position.y / f64::from(self.cell.1.max(1)),
+                    ),
                 };
-                self.mouse(Mouse::Scroll {
-                    horizontal: direction(x),
-                    vertical: direction(y),
-                });
+                let horizontal = scroll_steps(&mut self.scroll.0, x);
+                let vertical = scroll_steps(&mut self.scroll.1, y);
+                if horizontal != 0 || vertical != 0 {
+                    self.mouse(Mouse::Scroll {
+                        horizontal,
+                        vertical,
+                    });
+                }
             }
             _ => {}
         }
@@ -413,8 +468,15 @@ impl<'a, A: View<M>, M> Driver<'a, A, M> {
     }
 }
 
-fn direction(value: f64) -> i8 {
-    i8::from(value > 0.0) - i8::from(value < 0.0)
+/// Passos inteiros da roda. A fração, comum em touchpads, fica para o próximo
+/// evento.
+fn scroll_steps(remainder: &mut f64, delta: f64) -> i8 {
+    if !delta.is_finite() {
+        return 0;
+    }
+    let sum = *remainder + delta;
+    *remainder = sum.fract();
+    sum.trunc() as i8
 }
 
 fn grid_position(
@@ -501,12 +563,14 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
                 Decorations::System => false,
                 Decorations::Auto => is_wayland(event_loop),
             };
-            self.bar = own.then(|| TitleBar::new(self.options.title, self.options.font));
+            self.bar = own.then(|| TitleBar::new(&self.title, self.options.font));
             let attributes = Window::default_attributes()
-                .with_title(self.options.title)
+                .with_title(&self.title)
+                .with_window_icon(self.icon.clone())
                 .with_decorations(!own)
                 .with_inner_size(LogicalSize::new(900, 600))
                 .with_min_inner_size(LogicalSize::new(160, 120));
+            let attributes = with_activation(event_loop, attributes);
             self.window = Some(Arc::new(event_loop.create_window(attributes)?));
             self.build()
         })();
@@ -538,6 +602,8 @@ impl<A: View<M>, M> ApplicationHandler for Driver<'_, A, M> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         self.runtime.advance(now);
+        self.runtime.service_clipboard(&mut self.clipboard);
+        self.update_title();
         if self.runtime.exiting() {
             event_loop.exit();
             return;
@@ -582,10 +648,61 @@ fn is_wayland(_: &ActiveEventLoop) -> bool {
     false
 }
 
+/// Usa o token de quem abriu a aplicação, para que a janela receba o foco.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "redox",
+        target_family = "wasm"
+    ))
+))]
+fn with_activation(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> WindowAttributes {
+    use winit::platform::startup_notify::{
+        EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+    };
+    match event_loop.read_token_from_env() {
+        Some(token) => attributes.with_activation_token(token),
+        None => attributes,
+    }
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "redox",
+        target_family = "wasm"
+    ))
+)))]
+fn with_activation(_: &ActiveEventLoop, attributes: WindowAttributes) -> WindowAttributes {
+    attributes
+}
+
 /// Abre uma janela. Chame na thread principal das plataformas desktop.
 pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Result<(), Error> {
+    run_with_resources(runtime, options, WindowResources::default())
+}
+
+/// Abre uma janela com os recursos adicionais da aplicação.
+pub fn run_with_resources<A: View<M>, M>(
+    runtime: Runtime<A, M>,
+    options: Options<'_>,
+    resources: WindowResources<'_>,
+) -> Result<(), Error> {
+    let fonts = FontSet::new(options.font, resources.styles, resources.fallback_fonts)?;
     let mut driver = Driver {
         runtime,
+        fonts: &fonts,
+        icon: resources.icon,
+        title_changes: resources.title,
+        title: options.title.to_owned(),
+        clipboard: SystemClipboard::default(),
+        scroll: (0.0, 0.0),
         options,
         window: None,
         terminal: None,
@@ -598,7 +715,13 @@ pub fn run<A: View<M>, M>(runtime: Runtime<A, M>, options: Options<'_>) -> Resul
         cursor: CursorIcon::Default,
         last_bar_click: None,
     };
-    EventLoop::new()?.run_app(&mut driver)?;
+    let event_loop = EventLoop::new()?;
+    let proxy = event_loop.create_proxy();
+    driver.runtime.set_waker(move || {
+        // Só falha depois que o ciclo terminou.
+        let _ = proxy.send_event(());
+    });
+    event_loop.run_app(&mut driver)?;
     driver.error.take().map_or(Ok(()), Err)
 }
 
@@ -642,6 +765,17 @@ mod tests {
         assert_eq!(typed_text(Some("\u{8}"), none, press), None);
         assert_eq!(typed_text(Some(""), none, press), None);
         assert_eq!(typed_text(None, none, press), None);
+    }
+
+    #[test]
+    fn accumulates_partial_wheel_motion() {
+        let mut remainder = 0.0;
+        assert_eq!(scroll_steps(&mut remainder, 0.25), 0);
+        assert_eq!(scroll_steps(&mut remainder, 0.75), 1);
+        assert_eq!(scroll_steps(&mut remainder, -2.5), -2);
+        assert_eq!(scroll_steps(&mut remainder, -0.5), -1);
+        assert_eq!(scroll_steps(&mut remainder, f64::NAN), 0);
+        assert_eq!(scroll_steps(&mut remainder, 1e9), i8::MAX);
     }
 
     #[test]

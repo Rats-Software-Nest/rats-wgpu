@@ -191,6 +191,10 @@ impl<'a> TitleBar<'a> {
         Self::set(&mut self.width, width, &mut self.dirty);
     }
 
+    pub(crate) fn set_title(&mut self, title: &str) {
+        Self::set(&mut self.title, title.to_owned(), &mut self.dirty);
+    }
+
     pub(crate) fn set_focused(&mut self, focused: bool) {
         Self::set(&mut self.focused, focused, &mut self.dirty);
         if !focused {
